@@ -1,58 +1,82 @@
-from ..models import Attendance, Employee
+from datetime import datetime
+
 from django.utils import timezone
-from datetime import datetime, time
+
+from ..models import Attendance, OfficePolicy
 
 
-def mark_face_attendance(employee_id, photo=None, location=None):
-    """
-    Mark attendance for an employee using face recognition.
-    """
-    try:
-        employee = Employee.objects.get(id=employee_id)
-        today = timezone.now().date()
-        
-        # Check if attendance already exists for today
-        attendance = Attendance.objects.filter(employee=employee, date=today).first()
-        
-        if attendance:
-            # Update check-out if check-in exists
-            if attendance.check_in and not attendance.check_out:
-                attendance.check_out = timezone.now()
-                attendance.save()
-                return {'status': 'checked_out', 'attendance_id': attendance.id}
-            else:
-                return {'status': 'already_present', 'attendance_id': attendance.id}
-        else:
-            # Create new attendance record
-            current_time = timezone.now().time()
-            attendance = Attendance.objects.create(
-                employee=employee,
-                date=today,
-                check_in=timezone.now(),
-                status='PRESENT',
-                photo=photo,
-                location=location
-            )
-            return {'status': 'checked_in', 'attendance_id': attendance.id}
-    except Employee.DoesNotExist:
-        return {'error': 'Employee not found'}
-    except Exception as e:
-        return {'error': str(e)}
+def get_active_policy():
+    return OfficePolicy.objects.filter(is_active=True).first() or OfficePolicy()
 
 
-def update_checkout(attendance_id):
+def combine_local(day, clock):
+    """Combine a date and time into a timezone-aware datetime in the active tz."""
+    naive = datetime.combine(day, clock)
+    return timezone.make_aware(naive, timezone.get_current_timezone())
+
+
+def calculate_attendance(check_in, check_out=None, policy=None):
     """
-    Update check-out time for an attendance record.
+    Compute attendance status and derived minute counters from punch times.
+
+    Returns a dict with status, late_minutes, overtime_minutes and work_minutes.
     """
-    try:
-        attendance = Attendance.objects.get(id=attendance_id)
-        if attendance.check_in and not attendance.check_out:
-            attendance.check_out = timezone.now()
-            attendance.save()
-            return {'status': 'success'}
-        else:
-            return {'error': 'Invalid attendance record'}
-    except Attendance.DoesNotExist:
-        return {'error': 'Attendance not found'}
-    except Exception as e:
-        return {'error': str(e)}
+    policy = policy or get_active_policy()
+    result = {
+        "status": Attendance.Status.PRESENT,
+        "late_minutes": 0,
+        "overtime_minutes": 0,
+        "work_minutes": 0,
+    }
+
+    if check_in is None:
+        result["status"] = Attendance.Status.ABSENT
+        return result
+
+    scheduled_start = combine_local(
+        timezone.localtime(check_in).date(), policy.office_start
+    )
+    raw_late = int((check_in - scheduled_start).total_seconds() // 60)
+    if raw_late > policy.late_after_minutes:
+        result["late_minutes"] = raw_late - policy.late_after_minutes
+        result["status"] = Attendance.Status.LATE
+
+    if check_out:
+        work_minutes = max(int((check_out - check_in).total_seconds() // 60), 0)
+        result["work_minutes"] = work_minutes
+        if work_minutes < policy.min_half_day_work_minutes:
+            result["status"] = Attendance.Status.HALF_DAY
+        if work_minutes > policy.overtime_after_minutes:
+            result["overtime_minutes"] = work_minutes - policy.overtime_after_minutes
+
+    return result
+
+
+def mark_face_attendance(employee):
+    """Mark today's attendance for an employee (idempotent for the day)."""
+    today = timezone.localdate()
+    now = timezone.now()
+    attendance, created = Attendance.objects.get_or_create(
+        employee=employee,
+        date=today,
+        defaults={"check_in": now, "source": Attendance.Source.FACE},
+    )
+    if created:
+        calc = calculate_attendance(now)
+        attendance.status = calc["status"]
+        attendance.late_minutes = calc["late_minutes"]
+        attendance.save(update_fields=["status", "late_minutes", "updated_at"])
+    return attendance, created
+
+
+def update_checkout(attendance):
+    """Record a check-out and recompute work/overtime minutes."""
+    if attendance.check_in and not attendance.check_out:
+        attendance.check_out = timezone.now()
+        calc = calculate_attendance(attendance.check_in, attendance.check_out)
+        attendance.work_minutes = calc["work_minutes"]
+        attendance.overtime_minutes = calc["overtime_minutes"]
+        if calc["status"] == Attendance.Status.HALF_DAY:
+            attendance.status = Attendance.Status.HALF_DAY
+        attendance.save()
+    return attendance

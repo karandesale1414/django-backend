@@ -20,20 +20,31 @@ Production-style Django REST backend for AI attendance and HRMS.
 
 ## Run Locally
 
-```powershell
-cd django_backend
-copy .env.example .env
-pip install -r requirements.txt
-python manage.py makemigrations
+```bash
+cp .env.example .env          # then edit ADMIN_PASSWORD etc.
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
 python manage.py migrate
-python manage.py createsuperuser
+ADMIN_PASSWORD='Admin@12345' python manage.py seed_admin   # creates/updates the admin superuser
 python manage.py runserver
 ```
 
-For local AI face recognition packages, run this after the base install:
+With no `DATABASE_URL` set the app uses SQLite locally; set `DATABASE_URL` to a
+Postgres URL for production (Render injects this automatically).
 
-```powershell
+Background jobs run inline by default (`CELERY_TASK_ALWAYS_EAGER=True`); set it to
+`False` and provide `REDIS_URL` + a Celery worker to run them asynchronously.
+
+Optional heavy face-recognition packages (not required to run the API):
+
+```bash
 pip install -r requirements-ai.txt
+```
+
+Run the test suite:
+
+```bash
+pytest
 ```
 
 Open API docs:
@@ -52,23 +63,29 @@ docker compose up --build
 
 ## Main Endpoints
 
-- `POST /api/auth/login/` JWT login
+Router (ViewSet) routes have no trailing slash; explicit routes keep the slash shown.
+
+- `GET /api/health/` public health check
+- `POST /api/auth/login/` JWT login (also `POST /api/login` compat)
 - `POST /api/auth/refresh/` token refresh
-- `GET/POST /api/employees/`
-- `POST /api/employees/{id}/register_face/`
-- `GET/POST /api/attendance/`
-- `POST /api/attendance/{id}/checkout/`
-- `GET /api/attendance/export_excel/`
-- `GET/POST /api/leaves/`
-- `POST /api/leaves/{id}/approve/`
-- `POST /api/leaves/{id}/reject/`
-- `GET /api/payroll/`
-- `POST /api/payroll/generate/`
-- `GET /api/payroll/{id}/download/`
+- `POST /api/auth/logout/` blacklist refresh token (logout)
+- `GET /api/dashboard` admin/HR dashboard summary
+- `GET/POST /api/employees`
+- `POST /api/employees/{id}/register_face`
+- `GET/POST /api/attendance`
+- `POST /api/attendance/{id}/checkout`
+- `GET /api/attendance/export_excel`
+- `GET/POST /api/leaves`
+- `POST /api/leaves/{id}/approve` and `/reject`
+- `GET /api/payroll`
+- `POST /api/payroll/generate`
+- `GET /api/payroll/{id}/download`
+- `GET /api/payroll/employee/{id}?month=YYYY-MM` compat payroll summary
 - `POST /api/face/attendance/`
 - `GET /api/camera/monitoring/`
 - `GET/PATCH /api/ess/me/`
 - `GET /api/analytics/monthly/`
+- `GET /api/reports/monthly?month=YYYY-MM`
 
 ## Face Attendance Payload
 

@@ -1,59 +1,48 @@
-from ..models import Attendance, Employee
-from django.http import HttpResponse
-from openpyxl import Workbook
-from datetime import datetime
 import io
 
+from openpyxl import Workbook
 
-def attendance_excel(employee_id, month):
+
+def attendance_excel(attendances):
+    """Build an .xlsx workbook for a queryset of Attendance rows.
+
+    Returns a BytesIO stream positioned at the start.
     """
-    Generate Excel report for employee attendance.
-    month format: YYYY-MM
-    """
-    try:
-        employee = Employee.objects.get(id=employee_id)
-        year, month_num = map(int, month.split('-'))
-        
-        attendances = Attendance.objects.filter(
-            employee=employee,
-            date__year=year,
-            date__month=month_num
-        ).order_by('date')
-        
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "Attendance Report"
-        
-        # Headers
-        ws['A1'] = 'Date'
-        ws['B1'] = 'Check In'
-        ws['C1'] = 'Check Out'
-        ws['D1'] = 'Status'
-        ws['E1'] = 'Location'
-        
-        # Data
-        row = 2
-        for attendance in attendances:
-            ws[f'A{row}'] = attendance.date
-            ws[f'B{row}'] = attendance.check_in.strftime('%H:%M:%S') if attendance.check_in else ''
-            ws[f'C{row}'] = attendance.check_out.strftime('%H:%M:%S') if attendance.check_out else ''
-            ws[f'D{row}'] = attendance.status
-            ws[f'E{row}'] = attendance.location
-            row += 1
-        
-        # Save to memory
-        output = io.BytesIO()
-        wb.save(output)
-        output.seek(0)
-        
-        response = HttpResponse(
-            output,
-            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Attendance"
+    worksheet.append(
+        [
+            "Employee",
+            "Employee Code",
+            "Date",
+            "Check In",
+            "Check Out",
+            "Status",
+            "Late (min)",
+            "Overtime (min)",
+        ]
+    )
+
+    for attendance in attendances.select_related("employee"):
+        worksheet.append(
+            [
+                attendance.employee.name,
+                attendance.employee.employee_code,
+                attendance.date.isoformat() if attendance.date else "",
+                attendance.check_in.strftime("%Y-%m-%d %H:%M")
+                if attendance.check_in
+                else "",
+                attendance.check_out.strftime("%Y-%m-%d %H:%M")
+                if attendance.check_out
+                else "",
+                attendance.status,
+                attendance.late_minutes,
+                attendance.overtime_minutes,
+            ]
         )
-        response['Content-Disposition'] = f'attachment; filename=attendance_{employee.name}_{month}.xlsx'
-        return response
-        
-    except Employee.DoesNotExist:
-        return None
-    except Exception as e:
-        return None
+
+    stream = io.BytesIO()
+    workbook.save(stream)
+    stream.seek(0)
+    return stream

@@ -3,3 +3,10 @@ db.sqlite3
 __pycache__/
 .pytest_cache/
 *.pyc
+.venv/
+venv/
+env/
+media/
+staticfiles/
+*.log
+.DS_Store

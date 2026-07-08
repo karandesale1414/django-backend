@@ -17,7 +17,11 @@ services:
 
   web:
     build: .
-    command: python manage.py runserver 0.0.0.0:8000
+    command: sh -c "python manage.py migrate && python manage.py seed_admin && python manage.py runserver 0.0.0.0:8000"
+    environment:
+      DATABASE_URL: postgres://attend:attend@db:5432/attend_ai
+      REDIS_URL: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "False"
     env_file:
       - .env
     volumes:
@@ -31,6 +35,10 @@ services:
   celery:
     build: .
     command: celery -A hrms_project worker -l info
+    environment:
+      DATABASE_URL: postgres://attend:attend@db:5432/attend_ai
+      REDIS_URL: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "False"
     env_file:
       - .env
     volumes:
@@ -42,6 +50,10 @@ services:
   celery-beat:
     build: .
     command: celery -A hrms_project beat -l info
+    environment:
+      DATABASE_URL: postgres://attend:attend@db:5432/attend_ai
+      REDIS_URL: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "False"
     env_file:
       - .env
     volumes:
