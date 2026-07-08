@@ -9,6 +9,7 @@ from .views import (
     EmployeeViewSet,
     ESSAPIView,
     FaceAttendanceAPIView,
+    HealthAPIView,
     LeaveViewSet,
     LoginAPIView,
     MonthlyReportAPIView,
@@ -26,6 +27,7 @@ router.register("leaves", LeaveViewSet)
 router.register("payroll", SalarySlipViewSet)
 
 urlpatterns = [
+    path("health/", HealthAPIView.as_view(), name="health"),
     path("login", LoginAPIView.as_view(), name="compat-login"),
     path("register", RegisterAPIView.as_view(), name="compat-register"),
     path("dashboard", DashboardAPIView.as_view(), name="compat-dashboard"),

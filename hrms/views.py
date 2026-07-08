@@ -1,5 +1,6 @@
 from django.http import FileResponse, HttpResponse
 from django.contrib.auth import authenticate, get_user_model
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from calendar import monthrange
 from decimal import Decimal
@@ -88,7 +89,8 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         image_base64 = request.data.get("image_base64")
         if not image_base64:
             return Response({"detail": "image_base64 required"}, status=status.HTTP_400_BAD_REQUEST)
-        register_employee_face(employee, image_base64)
+        if register_employee_face(employee, image_base64) is None:
+            return Response({"detail": "Invalid image data"}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"detail": "Face registered"})
 
     @action(detail=True, methods=["get"])
@@ -293,7 +295,9 @@ class ESSAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        employee = request.user.employee_profile
+        employee = getattr(request.user, "employee_profile", None)
+        if employee is None:
+            return Response({"detail": "No employee profile linked to this account"}, status=status.HTTP_404_NOT_FOUND)
         month = request.query_params.get("month") or timezone.localdate().strftime("%Y-%m")
         return Response({
             "profile": EmployeeSerializer(employee).data,
@@ -303,7 +307,9 @@ class ESSAPIView(APIView):
         })
 
     def patch(self, request):
-        employee = request.user.employee_profile
+        employee = getattr(request.user, "employee_profile", None)
+        if employee is None:
+            return Response({"detail": "No employee profile linked to this account"}, status=status.HTTP_404_NOT_FOUND)
         serializer = EmployeeSerializer(employee, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
@@ -323,7 +329,7 @@ class PayrollCompatAPIView(APIView):
 
     def get(self, request, employee_id):
         month = request.query_params.get("month") or timezone.localdate().strftime("%Y-%m")
-        employee = Employee.objects.get(id=employee_id)
+        employee = get_object_or_404(Employee, id=employee_id)
         year, month_number = [int(value) for value in month.split("-")]
         total_days = monthrange(year, month_number)[1]
         records = Attendance.objects.filter(employee=employee, date__startswith=month)
@@ -390,3 +396,10 @@ class MonthlyReportAPIView(APIView):
                 "absent": records.filter(status=Attendance.Status.ABSENT).count(),
             })
         return Response({"success": True, "month": month, "data": rows})
+
+
+class HealthAPIView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response({"status": "ok", "service": "attend-ai-hrms"})

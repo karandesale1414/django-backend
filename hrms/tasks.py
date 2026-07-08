@@ -1,84 +1,118 @@
+import io
+from calendar import monthrange
+from decimal import ROUND_HALF_UP, Decimal
+
 from celery import shared_task
-from .models import SalarySlip, Employee
+from django.core.files.base import ContentFile
 from django.utils import timezone
-from datetime import datetime
-from decimal import Decimal
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from .models import Attendance, Employee, Leave, SalarySlip
+
+TWO_PLACES = Decimal("0.01")
+
+
+def _money(value):
+    return Decimal(value).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def _generate_payslip_pdf(slip):
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=A4)
+    _, height = A4
+    y = height - 80
+
+    pdf.setFont("Helvetica-Bold", 18)
+    pdf.drawString(72, y, "Salary Slip")
+    pdf.setFont("Helvetica", 11)
+    y -= 30
+
+    rows = [
+        ("Employee", slip.employee.name),
+        ("Employee Code", slip.employee.employee_code),
+        ("Month", slip.month),
+        ("Basic Salary", f"{slip.basic_salary}"),
+        ("Allowances", f"{slip.allowances}"),
+        ("Deductions", f"{slip.deductions}"),
+        ("Net Salary", f"{slip.net_salary}"),
+        ("Present Days", str(slip.present_days)),
+        ("Absent Days", str(slip.absent_days)),
+        ("Late Days", str(slip.late_days)),
+    ]
+    for label, value in rows:
+        pdf.drawString(72, y, f"{label}:")
+        pdf.drawString(240, y, str(value))
+        y -= 22
+
+    pdf.showPage()
+    pdf.save()
+    buffer.seek(0)
+    slip.pdf_file.save(
+        f"payslip_{slip.employee.employee_code}_{slip.month}.pdf",
+        ContentFile(buffer.read()),
+        save=True,
+    )
 
 
 @shared_task
 def generate_salary_for_month(month):
-    """
-    Generate salary slips for all employees for a given month.
-    month format: YYYY-MM
-    """
-    try:
-        year, month_num = map(int, month.split('-'))
-        employees = Employee.objects.filter(is_active=True)
-        
-        for employee in employees:
-            # Calculate salary based on attendance (simplified logic)
-            basic_salary = employee.salary
-            net_salary = basic_salary  # Can be adjusted based on attendance
-            
-            SalarySlip.objects.create(
-                employee=employee,
-                month=month,
-                basic_salary=basic_salary,
-                allowances=Decimal('0'),
-                deductions=Decimal('0'),
-                net_salary=net_salary,
-                present_days=22,  # Placeholder
-                absent_days=0,    # Placeholder
-                late_days=0       # Placeholder
-            )
-        
-        return {'status': 'success', 'month': month, 'employees_count': employees.count()}
-    except Exception as e:
-        return {'status': 'error', 'message': str(e)}
+    """Generate (or refresh) salary slips for all active employees for a month."""
+    year, month_num = (int(part) for part in month.split("-"))
+    total_days = monthrange(year, month_num)[1]
+    generated = 0
+
+    for employee in Employee.objects.filter(is_active=True):
+        records = Attendance.objects.filter(
+            employee=employee, date__year=year, date__month=month_num
+        )
+        present = records.filter(status=Attendance.Status.PRESENT).count()
+        late = records.filter(status=Attendance.Status.LATE).count()
+        half = records.filter(status=Attendance.Status.HALF_DAY).count()
+        absent = records.filter(status=Attendance.Status.ABSENT).count()
+
+        base = _money(employee.base_salary or 0)
+        per_day = base / Decimal(total_days) if total_days else Decimal(0)
+        deductions = _money(per_day * Decimal(absent) + per_day * Decimal(half) / 2)
+        net = _money(base - deductions)
+
+        slip, _ = SalarySlip.objects.update_or_create(
+            employee=employee,
+            month=month,
+            defaults={
+                "basic_salary": base,
+                "allowances": _money(0),
+                "deductions": deductions,
+                "net_salary": net,
+                "present_days": present + late,
+                "absent_days": absent,
+                "late_days": late,
+            },
+        )
+        _generate_payslip_pdf(slip)
+        generated += 1
+
+    return {"status": "success", "month": month, "employees": generated}
 
 
 @shared_task
 def daily_absent_calculation():
-    """
-    Mark absent employees who didn't check in today.
-    """
-    from .models import Attendance, Employee
-    from django.utils import timezone
-    
-    today = timezone.now().date()
-    employees = Employee.objects.filter(is_active=True)
-    
-    for employee in employees:
-        attendance = Attendance.objects.filter(employee=employee, date=today).first()
-        if not attendance:
-            Attendance.objects.create(
-                employee=employee,
-                date=today,
-                status='ABSENT'
-            )
-    
-    return {'status': 'success', 'date': today}
+    """Mark employees with no attendance row for today as absent."""
+    today = timezone.localdate()
+    marked = 0
+    for employee in Employee.objects.filter(is_active=True):
+        _, created = Attendance.objects.get_or_create(
+            employee=employee,
+            date=today,
+            defaults={"status": Attendance.Status.ABSENT, "source": Attendance.Source.SYSTEM},
+        )
+        if created:
+            marked += 1
+    return {"status": "success", "date": str(today), "marked_absent": marked}
 
 
 @shared_task
 def email_pending_leave_reminders():
-    """
-    Send email reminders for pending leave requests.
-    """
-    from .models import Leave
-    from django.core.mail import send_mail
-    
-    pending_leaves = Leave.objects.filter(status='PENDING')
-    
-    for leave in pending_leaves:
-        # Send email reminder (placeholder)
-        # send_mail(
-        #     'Pending Leave Request',
-        #     f'You have a pending leave request from {leave.employee.name}',
-        #     'noreply@company.com',
-        #     ['hr@company.com'],
-        #     fail_silently=True,
-        # )
-        pass
-    
-    return {'status': 'success', 'pending_count': pending_leaves.count()}
+    """Placeholder reminder task for pending leave requests."""
+    pending = Leave.objects.filter(status=Leave.Status.PENDING).count()
+    return {"status": "success", "pending_count": pending}
