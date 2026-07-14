@@ -37,6 +37,7 @@ MIDDLEWARE = [
 ROOT_URLCONF = "hrms_project.urls"
 WSGI_APPLICATION = "hrms_project.wsgi.application"
 ASGI_APPLICATION = "hrms_project.asgi.application"
+AUTH_USER_MODEL = "hrms.User"
 
 TEMPLATES = [
     {
@@ -52,13 +53,6 @@ TEMPLATES = [
         },
     }
 ]
-
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    }
-}
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
@@ -76,11 +70,11 @@ SPECTACULAR_SETTINGS = {
 
 CORS_ALLOWED_ORIGINS = config(
     "CORS_ALLOWED_ORIGINS",
-    default="http://localhost:3000,http://127.0.0.1:3000",
+    default="http://localhost:5173,https://*.vercel.app",
     cast=Csv(),
 )
 
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = config("CORS_ALLOW_ALL_ORIGINS", default=True, cast=bool)
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "Asia/Kolkata"
@@ -92,22 +86,19 @@ MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Database Configuration
-# Use SQLite for local development, PostgreSQL for production
-database_url = config("DATABASE_URL", default="")
-if database_url:
-    import dj_database_url
-    DATABASES = {
-        "default": dj_database_url.parse(database_url)
+# Database Configuration - SQLite for local, PostgreSQL for production
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
     }
+}
+
+# Render PostgreSQL URL parsing - overrides SQLite if DATABASE_URL is set
+import dj_database_url
+if config("DATABASE_URL", default=""):
+    DATABASES["default"] = dj_database_url.parse(config("DATABASE_URL"))
     DATABASES["default"]["CONN_MAX_AGE"] = 600
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
-        }
-    }
 
 CELERY_BROKER_URL = config("REDIS_URL", default="redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL

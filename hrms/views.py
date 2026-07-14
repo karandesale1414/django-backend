@@ -34,28 +34,35 @@ class LoginAPIView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        username = request.data.get("username") or request.data.get("email")
-        password = request.data.get("password")
-        
-        if not username or not password:
-            return Response({"message": "Username and password are required"}, status=status.HTTP_400_BAD_REQUEST)
-        
-        user = authenticate(username=username, password=password)
-        if not user:
-            return Response({"message": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED)
+        try:
+            username = request.data.get("username") or request.data.get("email")
+            password = request.data.get("password")
+            
+            if not username or not password:
+                return Response({"message": "Username and password are required"}, status=status.HTTP_400_BAD_REQUEST)
+            
+            user = authenticate(username=username, password=password)
+            if not user:
+                return Response({"message": "Invalid credentials"}, status=status.HTTP_401_UNAUTHORIZED)
+            
+            if user.is_superuser and user.role != User.Role.ADMIN:
+                user.role = User.Role.ADMIN
+                user.save(update_fields=["role"])
 
-        refresh = RefreshToken.for_user(user)
-        return Response({
-            "success": True,
-            "access": str(refresh.access_token),
-            "refresh": str(refresh),
-            "admin": {
-                "_id": user.id,
-                "name": user.get_full_name() or user.username,
-                "email": user.email,
-                "role": "ADMIN" if user.is_superuser else "HR",
-            },
-        })
+            refresh = RefreshToken.for_user(user)
+            return Response({
+                "success": True,
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+                "admin": {
+                    "_id": user.id,
+                    "name": user.get_full_name() or user.username,
+                    "email": user.email,
+                    "role": user.role,
+                },
+            })
+        except Exception as e:
+            return Response({"message": f"Login error: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class RegisterAPIView(APIView):
@@ -65,12 +72,22 @@ class RegisterAPIView(APIView):
         name = request.data.get("name", "").strip()
         email = request.data.get("email", "").strip()
         password = request.data.get("password", "")
+        role = request.data.get("role", "HR").upper().replace(" ", "_")
         if not name or not email or not password:
             return Response({"message": "Fill all fields"}, status=status.HTTP_400_BAD_REQUEST)
         if User.objects.filter(username=email).exists() or User.objects.filter(email=email).exists():
             return Response({"message": "Admin already exists"}, status=status.HTTP_400_BAD_REQUEST)
-        user = User.objects.create_user(username=email, email=email, password=password, first_name=name, is_staff=True)
-        return Response({"success": True, "admin": {"_id": user.id, "name": name, "email": email, "role": "ADMIN" if user.is_superuser else "HR"}})
+        
+        # Map role correctly
+        if "ADMIN" in role:
+            mapped_role = User.Role.ADMIN
+        elif "HR" in role:
+            mapped_role = User.Role.HR
+        else:
+            mapped_role = User.Role.EMPLOYEE
+        
+        user = User.objects.create_user(username=email, email=email, password=password, first_name=name, role=mapped_role)
+        return Response({"success": True, "admin": {"_id": user.id, "name": name, "email": email, "role": user.role}})
 
 
 class EmployeeViewSet(viewsets.ModelViewSet):
@@ -81,6 +98,21 @@ class EmployeeViewSet(viewsets.ModelViewSet):
     def list(self, request, *args, **kwargs):
         serializer = self.get_serializer(self.get_queryset(), many=True)
         return Response(serializer.data)
+
+    def create(self, request, *args, **kwargs):
+        if not (request.user.is_superuser or request.user.is_staff or request.user.role in {"ADMIN", "HR"}):
+            return Response({"detail": "You do not have permission to create employees."}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if not (request.user.is_superuser or request.user.is_staff or request.user.role in {"ADMIN", "HR"}):
+            return Response({"detail": "You do not have permission to update employees."}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not (request.user.is_superuser or request.user.is_staff or request.user.role in {"ADMIN", "HR"}):
+            return Response({"detail": "You do not have permission to delete employees."}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=["post"])
     def register_face(self, request, pk=None):
@@ -173,12 +205,14 @@ class LeaveViewSet(viewsets.ModelViewSet):
         return Response({"success": True, "data": serializer.data})
 
     def get_queryset(self):
-        if self.request.user.is_superuser or self.request.user.is_staff:
+        if self.request.user.is_superuser or self.request.user.is_staff or self.request.user.role in {"ADMIN", "HR"}:
             return self.queryset
         return self.queryset.filter(employee__user=self.request.user)
 
     def perform_create(self, serializer):
         employee = serializer.validated_data.get("employee")
+        if self.request.user.role == "EMPLOYEE":
+            employee = self.request.user.employee_profile
         serializer.save(employee=employee)
 
     def create(self, request, *args, **kwargs):
@@ -229,7 +263,7 @@ class SalarySlipViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = SalarySlipSerializer
 
     def get_queryset(self):
-        if self.request.user.is_superuser or self.request.user.is_staff:
+        if self.request.user.is_superuser or self.request.user.is_staff or self.request.user.role in {"ADMIN", "HR"}:
             return self.queryset
         return self.queryset.filter(employee__user=self.request.user)
 
